@@ -1,0 +1,1202 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MOSASAURUS // ASCII GLITCH</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: #000; overflow: hidden; font-family: "Consolas", "Menlo", "Courier New", monospace; color: #00FF00; }
+  canvas { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  #glitchCanvas { background: #000; cursor: none; touch-action: none; }
+  #hud { pointer-events: none; will-change: transform; }
+  #bar {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center;
+    padding: 7px; background: rgba(0,0,0,.78); border: 1px solid var(--ui, #FF7700);
+    width: max-content; max-width: calc(100vw - 28px); z-index: 3;
+  }
+  #bar input, #bar button, #bar select, #bar label {
+    font: bold 13px "Consolas", "Menlo", "Courier New", monospace; letter-spacing: .06em;
+    background: #000; color: var(--ui, #FF7700); border: 1px solid var(--ui, #FF7700);
+    height: 32px; padding: 0 10px; border-radius: 0; outline: none;
+  }
+  #bar input { color: #00FF00; width: 180px; text-transform: uppercase; }
+  #bar input::placeholder { color: rgba(0,255,0,.4); }
+  #bar button, #bar label { cursor: pointer; display: inline-flex; align-items: center; }
+  #bar button:hover, #bar label:hover, #bar select:hover { background: var(--ui, #FF7700); color: #000; }
+  #bar .hot { color: #000; background: var(--hot, #FF0000); border-color: var(--hot, #FF0000); }
+  #bar .hot:hover { background: #FFFFFF; border-color: #FFFFFF; }
+  #bar .reset { color: #00FF00; border-color: #00FF00; }
+  #bar .reset:hover { background: #00FF00; color: #000; }
+  #bar :focus-visible { box-shadow: 0 0 0 2px #00FF00; }
+  #bar input[type=file] { display: none; }
+  #drop {
+    position: fixed; inset: 14px; border: 2px dashed #00FF00; display: none; z-index: 4;
+    align-items: center; justify-content: center; font: bold 22px "Consolas", monospace; color: #00FF00;
+    background: rgba(0,0,0,.55); pointer-events: none; letter-spacing: .2em;
+  }
+  #drop.on { display: flex; }
+  #nogl { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; color: #FF0000; font: bold 16px monospace; text-align: center; padding: 24px; }
+  @media (max-width: 640px) {
+    #bar { bottom: 10px; gap: 5px; padding: 5px; }
+    #bar input { width: 120px; }
+    #bar input, #bar button, #bar select, #bar label { font-size: 11px; height: 30px; padding: 0 7px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="glitchCanvas"></canvas>
+<canvas id="hud"></canvas>
+<div id="bar">
+  <input id="txt" maxlength="14" value="MOSASAURUS" placeholder="輸入英數字 → ASCII" spellcheck="false" aria-label="ASCII 主體文字">
+  <button id="apply" type="button">APPLY</button>
+  <button id="burst" class="hot" type="button">GLITCH!</button>
+  <label title="選擇圖片轉成 ASCII 背景（也可直接拖放）">IMAGE<input id="file" type="file" accept="image/*"></label>
+  <select id="pal" aria-label="配色">
+    <option value="abyss">ABYSS RED</option>
+    <option value="matrix">MATRIX</option>
+    <option value="mono">MONO</option>
+  </select>
+  <button id="uiToggle" type="button" title="切換 UI 疊層 (H)">HUD</button>
+  <button id="reset" class="reset" type="button" title="回到預設：MOSASAURUS 文字、紅橘配色、清除圖片 (R)">RESET</button>
+</div>
+<div id="drop">DROP IMAGE → ASCII</div>
+<div id="nogl">WEBGL UNAVAILABLE // 此瀏覽器不支援 WebGL，無法啟動渲染器</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ═════════════════════ 1. 參數與配色 ═════════════════════
+  const CONFIG = {
+    defaultText: 'MOSASAURUS',
+    defaultPalette: 'abyss',
+    bgDensity: 0.08,
+    mutateHz: 12,
+    autoGlitchPerSec: 0.3,
+    pingSpeed: 760,               // 聲納波速度 px/s
+    minRenderScale: 0.75,
+    hudTextHz: 10
+  };
+  // 字元集：陰影點陣 / 邊緣 / 結構線 / 故障雜訊
+  const CH_SHADE = '.,:;i', CH_EDGE = '+*=', CH_LINE = '@MW#8&', CH_JUNK = '%$<>/\\|01ABCDEF?!';
+  const GLYPHS = ' ' + CH_SHADE + CH_EDGE + CH_LINE + CH_JUNK;
+  const G0 = { shade: 1, edge: 1 + CH_SHADE.length, line: 1 + CH_SHADE.length + CH_EDGE.length };
+  G0.junk = G0.line + CH_LINE.length;
+  // tier：0 背景暗紅 / 1–3 結構陰影（暗橘 #993300 系）/ 4–5 結構線紅 / 6 亮橘點綴 / 7 白高光
+  const PALETTES = {
+    abyss:  { ui: '#FF7700', hot: '#FF0000', tiers: ['#220500', '#4d1a00', '#993300', '#c24a00', '#a80000', '#FF0000', '#FF7700', '#FFFFFF'] },
+    matrix: { ui: '#00FF00', hot: '#FFFFFF', tiers: ['#021a06', '#06330f', '#0c5a1c', '#14822b', '#1fbf3c', '#2cff4f', '#a6ffb4', '#FFFFFF'] },
+    mono:   { ui: '#FFFFFF', hot: '#FF0000', tiers: ['#1a1a1a', '#333333', '#555555', '#787878', '#a0a0a0', '#d0d0d0', '#ececec', '#FFFFFF'] }
+  };
+  const GREEN = '#00FF00', WHITE = '#FFFFFF';
+  // 截圖 / 展示模式：網址加 #shot=demo | hero | icon → 固定構圖
+  const SHOT = (location.hash.match(/shot=(demo|hero|icon)/) || [])[1] || null;
+
+  // ═════════════════════ 數位像素字體 (5×7) ═════════════════════
+  const FONT = {
+    A: [0x0E,0x11,0x11,0x1F,0x11,0x11,0x11], B: [0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E], C: [0x0E,0x11,0x10,0x10,0x10,0x11,0x0E],
+    D: [0x1E,0x11,0x11,0x11,0x11,0x11,0x1E], E: [0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F], F: [0x1F,0x10,0x10,0x1E,0x10,0x10,0x10],
+    G: [0x0E,0x11,0x10,0x17,0x11,0x11,0x0F], H: [0x11,0x11,0x11,0x1F,0x11,0x11,0x11], I: [0x0E,0x04,0x04,0x04,0x04,0x04,0x0E],
+    J: [0x07,0x02,0x02,0x02,0x02,0x12,0x0C], K: [0x11,0x12,0x14,0x18,0x14,0x12,0x11], L: [0x10,0x10,0x10,0x10,0x10,0x10,0x1F],
+    M: [0x11,0x1B,0x15,0x15,0x11,0x11,0x11], N: [0x11,0x11,0x19,0x15,0x13,0x11,0x11], O: [0x0E,0x11,0x11,0x11,0x11,0x11,0x0E],
+    P: [0x1E,0x11,0x11,0x1E,0x10,0x10,0x10], Q: [0x0E,0x11,0x11,0x11,0x15,0x12,0x0D], R: [0x1E,0x11,0x11,0x1E,0x14,0x12,0x11],
+    S: [0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E], T: [0x1F,0x04,0x04,0x04,0x04,0x04,0x04], U: [0x11,0x11,0x11,0x11,0x11,0x11,0x0E],
+    V: [0x11,0x11,0x11,0x11,0x11,0x0A,0x04], W: [0x11,0x11,0x11,0x15,0x15,0x15,0x0A], X: [0x11,0x11,0x0A,0x04,0x0A,0x11,0x11],
+    Y: [0x11,0x11,0x11,0x0A,0x04,0x04,0x04], Z: [0x1F,0x01,0x02,0x04,0x08,0x10,0x1F],
+    0: [0x0E,0x11,0x13,0x15,0x19,0x11,0x0E], 1: [0x04,0x0C,0x04,0x04,0x04,0x04,0x0E], 2: [0x0E,0x11,0x01,0x02,0x04,0x08,0x1F],
+    3: [0x1F,0x02,0x04,0x02,0x01,0x11,0x0E], 4: [0x02,0x06,0x0A,0x12,0x1F,0x02,0x02], 5: [0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E],
+    6: [0x06,0x08,0x10,0x1E,0x11,0x11,0x0E], 7: [0x1F,0x01,0x02,0x04,0x08,0x08,0x08], 8: [0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E],
+    9: [0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C], '-': [0,0,0,0x1F,0,0,0], '.': [0,0,0,0,0,0x0C,0x0C], '/': [0x01,0x01,0x02,0x04,0x08,0x10,0x10],
+    ':': [0,0x0C,0x0C,0,0x0C,0x0C,0], '!': [0x04,0x04,0x04,0x04,0x04,0,0x04], '?': [0x0E,0x11,0x01,0x02,0x04,0,0x04],
+    '%': [0x18,0x19,0x02,0x04,0x08,0x13,0x03], ' ': [0,0,0,0,0,0,0]
+  };
+  const glyphOf = ch => FONT[ch] || FONT['?'];
+  function pixelPath(c, str, x, y, pw, ph, gap, shift) {
+    for (let i = 0; i < str.length; i++) {
+      const g = glyphOf(str[i]);
+      for (let r = 0; r < 7; r++) {
+        const bits = g[r]; if (!bits) continue;
+        const off = shift ? shift(i, r) : 0;
+        for (let k = 0; k < 5; k++) if (bits & (16 >> k)) c.rect(x + (i * 6 + k) * pw + off, y + r * ph, pw - gap, ph - gap);
+      }
+    }
+  }
+  const pixelWidth = (str, pw) => (str.length * 6 - 1) * pw;
+
+  // ═════════════════════ DOM / 狀態 ═════════════════════
+  const C = document.getElementById('glitchCanvas');
+  const hud = document.getElementById('hud'), hctx = hud.getContext('2d');
+  const hudStatic = document.createElement('canvas'), hsx = hudStatic.getContext('2d');
+  const srcCanvas = document.createElement('canvas'), sx = srcCanvas.getContext('2d');      // 離屏底圖：R=結構線 G=陰影 B=高光
+  const textCanvas = document.createElement('canvas'), tx2 = textCanvas.getContext('2d');
+  const imgCanvas = document.createElement('canvas'), ix = imgCanvas.getContext('2d', { willReadFrequently: true });
+  const atlasCanvas = document.createElement('canvas'), ax = atlasCanvas.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const bar = $('bar'), txt = $('txt'), dropEl = $('drop'), palSel = $('pal');
+
+  let W = 0, H = 0, DPR = 1, HDPR = 1, scale = 0, CW = 10, CH = 14, cols = 1, rows = 1;
+  let palKey = CONFIG.defaultPalette, uiOn = true;
+  let source = { type: 'creature', text: CONFIG.defaultText, img: null };
+  let letterGlitch = [];
+  let intensity = 0;
+  const mouse = { x: 0, y: 0, active: false, lx: 0, ly: 0 };
+  const G = { life: 0, max: 1, power: 0, slices: [], blocks: [], bars: [], labels: [] };
+  const sliceBuf = new Float32Array(32), blockBuf = new Float32Array(24), barBuf = new Float32Array(16), pingBuf = new Float32Array(16);
+  const pings = [];
+  let L = {};
+
+  // ═════════════════════ 2. WebGL 渲染器 ═════════════════════
+  const VS = `attribute vec2 aPos; void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`;
+  const PREC = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+`;
+  // Pass 1：依底圖通道決定字元（結構線 → 密集紅字；陰影 → 點陣排線暗橘字；背景 → 稀疏暗紅點）
+  const FS_FIELD = PREC + `
+uniform vec2 uGrid, uRes, uCell;
+uniform float uTime, uIntensity, uDensity, uMutate, uTear, uSeed;
+uniform vec4 uG0, uGN;      // shade / edge / line 起點與數量（x=shade, y=edge, z=line, w=junk）
+uniform sampler2D uSrc;
+uniform vec4 uBlocks[6];
+uniform vec4 uPings[4];     // 聲納波：x, y, 半徑, 強度
+
+vec3 mod289(vec3 x){ return x - floor(x * (1.0/289.0)) * 289.0; }
+vec4 mod289(vec4 x){ return x - floor(x * (1.0/289.0)) * 289.0; }
+vec4 permute(vec4 x){ return mod289(((x*34.0)+1.0)*x); }
+vec4 taylorInvSqrt(vec4 r){ return 1.79284291400159 - 0.85373472095314 * r; }
+// 3D Simplex noise (Ashima Arts / Stefan Gustavson, MIT)
+float noise(vec3 v){
+  const vec2 C = vec2(1.0/6.0, 1.0/3.0);
+  const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+  vec3 i = floor(v + dot(v, C.yyy));
+  vec3 x0 = v - i + dot(i, C.xxx);
+  vec3 g = step(x0.yzx, x0.xyz);
+  vec3 l = 1.0 - g;
+  vec3 i1 = min(g.xyz, l.zxy);
+  vec3 i2 = max(g.xyz, l.zxy);
+  vec3 x1 = x0 - i1 + C.xxx;
+  vec3 x2 = x0 - i2 + C.yyy;
+  vec3 x3 = x0 - D.yyy;
+  i = mod289(i);
+  vec4 p = permute(permute(permute(i.z + vec4(0.0, i1.z, i2.z, 1.0)) + i.y + vec4(0.0, i1.y, i2.y, 1.0)) + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+  float n_ = 0.142857142857;
+  vec3 ns = n_ * D.wyz - D.xzx;
+  vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+  vec4 x_ = floor(j * ns.z);
+  vec4 y_ = floor(j - 7.0 * x_);
+  vec4 x = x_ * ns.x + ns.yyyy;
+  vec4 y = y_ * ns.x + ns.yyyy;
+  vec4 h = 1.0 - abs(x) - abs(y);
+  vec4 b0 = vec4(x.xy, y.xy);
+  vec4 b1 = vec4(x.zw, y.zw);
+  vec4 s0 = floor(b0) * 2.0 + 1.0;
+  vec4 s1 = floor(b1) * 2.0 + 1.0;
+  vec4 sh = -step(h, vec4(0.0));
+  vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+  vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+  vec3 p0 = vec3(a0.xy, h.x);
+  vec3 p1 = vec3(a0.zw, h.y);
+  vec3 p2 = vec3(a1.xy, h.z);
+  vec3 p3 = vec3(a1.zw, h.w);
+  vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2,p2), dot(p3,p3)));
+  p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+  vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+  m = m * m;
+  return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
+}
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float bayer2(vec2 a){ a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }
+float bayer4(vec2 a){ return bayer2(0.5 * a) * 0.25 + bayer2(a); }      // 4×4 有序抖色 → 復古點陣排線
+
+void main(){
+  vec2 cell = vec2(floor(gl_FragCoord.x), uGrid.y - 1.0 - floor(gl_FragCoord.y));
+  vec2 px = (cell + 0.5) * uCell;
+  float minD = min(uRes.x, uRes.y);
+  float tick = floor(uTime * uMutate);
+  float r1 = hash(cell + tick * vec2(1.7, 3.1));
+  float r2 = hash(cell * 1.37 + tick * 0.913);
+  float f = noise(vec3(px / minD * 5.0 + vec2(0.0, uTime * 0.06), uTime * 0.3)) * 0.5 + 0.5;
+
+  float ping = 0.0;
+  for (int k = 0; k < 4; k++) {
+    vec4 pg = uPings[k];
+    if (pg.w > 0.0) ping += exp(-pow((length(px - pg.xy) - pg.z) / 22.0, 2.0)) * pg.w;
+  }
+
+  // 線條撕裂（Scanline Tear）：局部像素縱向拉伸 + 斷線
+  vec2 suv = (cell + 0.5) / uGrid;
+  float drop = 0.0;
+  if (uTear > 0.001) {
+    float band = floor(cell.y / 3.0);
+    if (hash(vec2(band, uSeed)) < uTear * 0.45) {
+      float k = 2.0 + floor(hash(vec2(band, uSeed + 1.0)) * 4.0);
+      suv.y = (floor(cell.y / k) * k + 0.5) / uGrid.y;
+      suv.x += (hash(vec2(band, uSeed + 2.0)) - 0.5) * uTear * 0.04;
+    }
+    if (hash(vec2(band * 3.1, uSeed + 7.0)) < uTear * 0.4 && hash(vec2(floor(cell.x / 5.0), band + uSeed)) < 0.55) drop = 1.0;
+  }
+  vec4 src = texture2D(uSrc, suv);
+  if (drop > 0.5) src.r *= 0.15;
+
+  float gi = 0.0, tier = 0.0, b = 0.0;
+  if (src.b > 0.6 && src.r > 0.6) {                       // 白色高光：眼、牙
+    gi = uG0.z + floor(r2 * uGN.z); tier = 7.0; b = 1.0;
+  } else if (src.r > 0.45) {                              // 結構線 / 裝甲稜角：最密集字元 + 跳變
+    gi = uG0.z + floor(r2 * uGN.z);
+    tier = src.r > 0.8 ? 5.0 : 4.0;
+    if (r1 < 0.05 || ping > 0.35) tier = 6.0;
+    b = src.r;
+  } else if (src.r > 0.2) {                               // 線條反鋸齒邊緣
+    gi = uG0.y + floor(r2 * uGN.y); tier = 3.0; b = 0.35;
+  } else if (src.g > 0.04) {                              // 結構內部陰影：點陣排線，不留白
+    float lv = clamp(src.g * 1.1 + (bayer4(cell) - 0.5) * 0.3, 0.0, 0.999);
+    gi = uG0.x + floor(lv * uGN.x);
+    tier = lv < 0.3 ? 1.0 : (lv < 0.65 ? 2.0 : 3.0);
+    if (ping > 0.35) tier = 3.0;
+    b = src.g * 0.3;
+  } else {                                                // 背景：極稀疏暗紅點 + 聲納波
+    float p = uDensity * (0.35 + 1.3 * f) + ping * 0.35;
+    if (r1 < p) {
+      gi = uG0.x + floor(r2 * 4.0);
+      tier = (ping > 0.3 && r1 < ping * 0.15) ? 2.0 : 0.0;
+      b = 0.03 + ping * 0.15;
+    }
+  }
+  float junk = step(1.0 - (0.0015 + uIntensity * 0.04), r1) * step(0.2, src.r + src.g + uIntensity);
+  for (int k = 0; k < 6; k++) {
+    vec4 bk = uBlocks[k];
+    if (cell.x >= bk.x && cell.x < bk.x + bk.z && cell.y >= bk.y && cell.y < bk.y + bk.w) junk = 1.0;
+  }
+  if (junk > 0.5) {
+    gi = uG0.w + floor(r2 * uGN.w);
+    tier = 4.0 + floor(hash(cell + tick) * 2.999);
+    b = max(b, 0.5);
+  }
+  gl_FragColor = vec4(gi / 255.0, tier / 7.0, b, 1.0);
+}`;
+
+  // Pass 2：字元查表 + 橫向切片錯位 + RGB 分離虛影 + 綠/青橫條 + 掃描線 + 暗角
+  const FS_ASCII = PREC + `
+uniform sampler2D uField, uAtlas, uPal;
+uniform vec2 uGrid, uCell, uRes;
+uniform float uCanvasH, uScale, uGlyphs, uSplit, uFlash;
+uniform vec4 uSlices[8];
+uniform vec4 uBars[4];
+
+vec3 pal(float tier){ return texture2D(uPal, vec2((tier + 0.5) / 8.0, 0.5)).rgb; }
+
+vec3 shadeAt(vec2 p){
+  if (p.x < 0.0 || p.y < 0.0 || p.x >= uRes.x || p.y >= uRes.y) return vec3(0.0);
+  vec2 q = p / uCell;
+  vec2 cell = floor(q), lc = fract(q);
+  vec4 f = texture2D(uField, vec2((cell.x + 0.5) / uGrid.x, 1.0 - (cell.y + 0.5) / uGrid.y));
+  float gi = floor(f.r * 255.0 + 0.5);
+  if (gi < 0.5) return vec3(0.0);
+  float a = texture2D(uAtlas, vec2((gi + lc.x) / uGlyphs, lc.y)).a;
+  return pal(floor(f.g * 7.0 + 0.5)) * a;
+}
+
+void main(){
+  vec2 p = vec2(gl_FragCoord.x, uCanvasH - gl_FragCoord.y) / uScale;
+  for (int k = 0; k < 8; k++) {
+    vec4 s = uSlices[k];
+    if (p.y >= s.x && p.y < s.y) p.x -= s.z;
+  }
+  vec3 c = shadeAt(p);
+  if (uSplit > 0.01) {
+    vec2 o = vec2(uSplit, -uSplit * 0.2);
+    vec3 cr = shadeAt(p + o), cg = shadeAt(p - o);
+    float gl = max(cg.r, cg.g);
+    c = vec3(max(c.r * 0.75, cr.r), max(c.g, gl * 0.55), max(c.b, gl * 0.12));
+  }
+  float g = texture2D(uField, vec2(p.x / (uGrid.x * uCell.x), 1.0 - p.y / (uGrid.y * uCell.y))).b;
+  c += pal(5.0) * g * g * 0.06;
+  for (int k = 0; k < 4; k++) {
+    vec4 bb = uBars[k];
+    if (p.y >= bb.x && p.y < bb.y) c += mix(vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 1.0), bb.z) * bb.w;
+  }
+  c *= mod(p.y, 3.0) < 1.0 ? 0.72 : 1.0;
+  vec2 v = (p / uRes - 0.5) * vec2(uRes.x / uRes.y, 1.0);
+  c *= 1.0 - smoothstep(0.42, 1.05, length(v)) * 0.8;
+  c.r += uFlash;
+  gl_FragColor = vec4(min(c, 1.0), 1.0);
+}`;
+
+  const gl = C.getContext('webgl', { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
+  let glOK = !!gl, lost = false, R = null;
+
+  function compile(type, src) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  function program(fs, names) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, VS)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+    gl.bindAttribLocation(p, 0, 'aPos'); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {}; names.forEach(n => u[n] = gl.getUniformLocation(p, n));
+    return { p, u };
+  }
+  function makeTex(filter) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  }
+  function initGL() {
+    const field = program(FS_FIELD, ['uGrid', 'uRes', 'uCell', 'uTime', 'uIntensity', 'uDensity', 'uMutate', 'uTear', 'uSeed', 'uG0', 'uGN', 'uSrc', 'uBlocks', 'uPings']);
+    const ascii = program(FS_ASCII, ['uField', 'uAtlas', 'uPal', 'uGrid', 'uCell', 'uRes', 'uCanvasH', 'uScale', 'uGlyphs', 'uSplit', 'uFlash', 'uSlices', 'uBars']);
+    const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    R = { field, ascii, fieldTex: makeTex(gl.LINEAR), srcTex: makeTex(gl.NEAREST), atlasTex: makeTex(gl.LINEAR), palTex: makeTex(gl.NEAREST), fbo: gl.createFramebuffer() };
+    gl.useProgram(field.p);
+    gl.uniform1i(field.u.uSrc, 1);
+    gl.uniform4f(field.u.uG0, G0.shade, G0.edge, G0.line, G0.junk);
+    gl.uniform4f(field.u.uGN, CH_SHADE.length, CH_EDGE.length, CH_LINE.length, CH_JUNK.length);
+    gl.uniform1f(field.u.uDensity, CONFIG.bgDensity); gl.uniform1f(field.u.uMutate, CONFIG.mutateHz);
+    gl.useProgram(ascii.p);
+    gl.uniform1i(ascii.u.uField, 0); gl.uniform1i(ascii.u.uAtlas, 2); gl.uniform1i(ascii.u.uPal, 3);
+    gl.uniform1f(ascii.u.uGlyphs, GLYPHS.length);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, R.fieldTex);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, R.srcTex);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, R.atlasTex);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, R.palTex);
+    uploadPalette();
+  }
+  function hexRGB(h) {
+    if (h.length === 4) h = '#' + h[1] + h[1] + h[2] + h[2] + h[3] + h[3];
+    return [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
+  }
+  function uploadPalette() {
+    const d = new Uint8Array(32);
+    PALETTES[palKey].tiers.forEach((h, i) => { const [r, g, b] = hexRGB(h); d.set([r, g, b, 255], i * 4); });
+    gl.activeTexture(gl.TEXTURE3);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 8, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
+  }
+  function buildAtlas() {
+    const gw = CW * scale, gh = CH * scale;
+    atlasCanvas.width = Math.ceil(GLYPHS.length * gw); atlasCanvas.height = Math.ceil(gh);
+    ax.clearRect(0, 0, atlasCanvas.width, atlasCanvas.height);
+    ax.font = `bold ${Math.round(gh * 0.86)}px "Consolas", "Menlo", "Courier New", monospace`;
+    ax.textAlign = 'center'; ax.textBaseline = 'middle'; ax.fillStyle = '#fff';
+    for (let i = 0; i < GLYPHS.length; i++) ax.fillText(GLYPHS[i], i * gw + gw / 2, gh / 2 + scale);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlasCanvas);
+  }
+
+  // ═════════════════════ 3. 幾何線框滄龍（3D 低多邊形網格） ═════════════════════
+  // 模型座標：x = 前後（吻端 +x）、y = 上、z = 側向。18 個截面環 × 8 邊，下顎以關節旋轉開合。
+  const PH = [[520, 5], [490, 17], [455, 30], [415, 42], [375, 50], [335, 56], [290, 60], [240, 66], [180, 74], [110, 86], [30, 94], [-60, 90], [-160, 74], [-260, 54], [-350, 36], [-420, 22], [-470, 14], [-500, 9]];
+  const PW = [[520, 4], [490, 12], [455, 20], [415, 26], [375, 32], [335, 38], [290, 42], [240, 48], [180, 56], [110, 66], [30, 72], [-60, 68], [-160, 56], [-260, 40], [-350, 26], [-420, 15], [-470, 9], [-500, 6]];
+  const ST = PH.map(p => p[0]);
+  const HINGE = 330, VST = 1.25, PERSP = 1800, TILT = 0.3;
+  const LIGHT = (() => { const v = [-0.35, 0.75, 0.55], l = Math.hypot(...v); return v.map(a => a / l); })();
+  function prof(T, x) {
+    if (x >= T[0][0]) return T[0][1];
+    for (let i = 0; i < T.length - 1; i++) if (x <= T[i][0] && x >= T[i + 1][0]) return T[i][1] + (T[i + 1][1] - T[i][1]) * (T[i][0] - x) / (T[i][0] - T[i + 1][0]);
+    return T[T.length - 1][1];
+  }
+
+  const fish = {
+    x: 0, y: 0, vx: 0, vy: 0, psi: -0.42, phi: 0, right: true, phase: 0, u: 1,
+    jaw: 0.08, snap: 0, biteCd: 0, startle: 0, flee: [1, 0], behavior: 'CRUISING',
+    head: { x: 0, y: 0 }, eye: { x: 0, y: 0 }, pts: [], event: '', eventT: 0, dHead: 9999
+  };
+  function resetFish() {
+    Object.assign(fish, { x: W * 0.5, y: H * 0.4, vx: 0, vy: 0, psi: -0.42, phi: 0, right: true, jaw: 0.08, snap: 0, biteCd: 0, startle: 0, event: '', eventT: 0 });
+  }
+
+  let rot = null;
+  function setupRot() {
+    rot = { cp: Math.cos(fish.phi), sp: Math.sin(fish.phi), cy: Math.cos(fish.psi), sy: Math.sin(fish.psi), ct: Math.cos(TILT), st: Math.sin(TILT) };
+  }
+  // 模型 → 視圖座標 → 螢幕 CSS px（含透視）
+  function proj(x, y, z) {
+    const x0 = x * rot.cp - y * rot.sp, y0 = x * rot.sp + y * rot.cp;
+    const x1 = x0 * rot.cy + z * rot.sy, z1 = -x0 * rot.sy + z * rot.cy;
+    const y2 = y0 * rot.ct - z1 * rot.st, z2 = y0 * rot.st + z1 * rot.ct;
+    const p = PERSP / (PERSP - z2), s = fish.u * p;
+    return { X: fish.x + x1 * s, Y: fish.y - y2 * s * VST, vx: x1, vy: y2, vz: z2 };
+  }
+  const spineY = x => 16 * env(x) * Math.sin(x * 0.0105 - fish.phase);
+  const spineZ = x => 34 * env(x) * Math.sin(x * 0.009 - fish.phase + 0.9);
+  function env(x) { return 0.1 + 0.9 * Math.pow(Math.max(0, Math.min(1, (430 - x) / 930)), 1.6); }
+  function jawRot(x, y) {                       // 下顎繞顎關節旋轉
+    const hy = spineY(HINGE), a = -fish.jaw, c = Math.cos(a), s = Math.sin(a), dx = x - HINGE, dy = y - hy;
+    return [HINGE + dx * c - dy * s, hy + dx * s + dy * c];
+  }
+  function ringPoint(x, a, lower, scaleR = 1) {
+    const h = prof(PH, x) * scaleR, w = prof(PW, x) * scaleR, y0 = spineY(x), z0 = spineZ(x);
+    let px = x, py = y0 + h * Math.cos(a);
+    const pz = z0 + w * Math.sin(a);
+    if (lower && x > HINGE) [px, py] = jawRot(px, py);
+    return [px, py, pz];
+  }
+
+  function drawFish(c) {
+    setupRot();
+    const near = rot.cy >= 0 ? 1 : -1;           // 哪一側面向鏡頭
+    const faces = [];
+    // 截面環頂點：上半環（含兩側）與下半環（下顎部分會旋轉）
+    const up = [], low = [];
+    for (let i = 0; i < ST.length; i++) {
+      const x = ST[i], u = [], l = [];
+      for (let k = 0; k < 5; k++) {
+        u.push(proj(...ringPoint(x, -Math.PI / 2 + k * Math.PI / 4, false)));
+        l.push(proj(...ringPoint(x, Math.PI / 2 + k * Math.PI / 4, true)));
+      }
+      up.push(u); low.push(l);
+    }
+    for (let i = 0; i < ST.length - 1; i++) {
+      const head = ST[i] > 300;
+      for (let k = 0; k < 4; k++) {
+        faces.push({ v: [up[i][k], up[i][k + 1], up[i + 1][k + 1], up[i + 1][k]], cull: true, diag: head });
+        faces.push({ v: [low[i][k], low[i][k + 1], low[i + 1][k + 1], low[i + 1][k]], cull: true, diag: head });
+      }
+      if (ST[i + 1] > HINGE) {                    // 口腔內壁（張嘴時可見）
+        faces.push({ v: [up[i][4], up[i + 1][4], low[i + 1][0], low[i][0]], interior: true });
+        faces.push({ v: [up[i][0], up[i + 1][0], low[i + 1][4], low[i][4]], interior: true });
+      }
+    }
+    // 鰭狀肢（低多邊形槳）
+    const flipper = (x0, side, off, len, wd) => {
+      const h = prof(PH, x0), w = prof(PW, x0), y0 = spineY(x0), z0 = spineZ(x0);
+      const A = [x0, y0 - h * 0.5, z0 + side * w * 0.8];
+      const a = 0.65 + 0.32 * Math.sin(fish.phase + off);
+      const d = [-Math.sin(a) * 0.9, -Math.cos(a), side * 0.35];
+      const P = (t, dx) => proj(A[0] + d[0] * len * t + dx, A[1] + d[1] * len * t, A[2] + d[2] * len * t);
+      faces.push({ v: [P(0, wd * 0.5), P(0.6, wd * 0.35), P(1, 0), P(0.55, -wd * 0.45), P(0, -wd * 0.5)], two: true, rib: [P(0, 0), P(1, 0)] });
+    };
+    flipper(235, 1, 0, 125, 40); flipper(235, -1, Math.PI, 125, 40);
+    flipper(-130, 1, 1.4, 92, 32); flipper(-130, -1, Math.PI + 1.4, 92, 32);
+    // 尾鰭（下葉大、上葉小）
+    {
+      const xe = -500, xp = -470;
+      const Cc = [xe, spineY(xe), spineZ(xe)], Pp = [xp, spineY(xp), spineZ(xp)];
+      let b = [Cc[0] - Pp[0], Cc[1] - Pp[1], Cc[2] - Pp[2]]; const bl = Math.hypot(...b); b = b.map(v => v / bl);
+      const flex = Math.sin(fish.phase - 1.2) * 12;
+      const F = (pb, pu) => proj(Cc[0] + b[0] * pb, Cc[1] + b[1] * pb + pu, Cc[2] + b[2] * pb);
+      faces.push({ v: [F(-14, 10), F(78, 58), F(44, -4), F(96, -108 + flex), F(-14, -10)], two: true, rib: [F(0, 0), F(78, 58), F(0, 0), F(96, -108 + flex)] });
+    }
+
+    // 背面剔除 + 平面光照 + 深度
+    let zMin = 1e9, zMax = -1e9;
+    const vis = [];
+    for (const f of faces) {
+      const v = f.v;
+      let area = 0;
+      for (let i = 0; i < v.length; i++) { const a = v[i], b = v[(i + 1) % v.length]; area += a.X * b.Y - b.X * a.Y; }
+      if (f.cull && area <= 0) continue;
+      const A = v[0], B = v[1], D = v[v.length - 1];
+      const e1 = [B.vx - A.vx, B.vy - A.vy, B.vz - A.vz], e2 = [D.vx - A.vx, D.vy - A.vy, D.vz - A.vz];
+      let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const nl = Math.hypot(...n) || 1; n = n.map(q => q / nl);
+      if (n[2] < 0) n = n.map(q => -q);
+      f.lam = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+      f.z = v.reduce((s, p) => s + p.vz, 0) / v.length;
+      zMin = Math.min(zMin, f.z); zMax = Math.max(zMax, f.z);
+      vis.push(f);
+    }
+    vis.sort((a, b) => a.z - b.z);                 // 畫家演算法：遠 → 近（隱藏線消除）
+    const zr = Math.max(1, zMax - zMin);
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    const LW = CH * 0.7;
+    for (const f of vis) {
+      const dn = (f.z - zMin) / zr;
+      const g = f.interior ? 0.07 : (0.16 + 0.7 * f.lam) * (0.75 + 0.25 * dn);
+      c.beginPath();
+      f.v.forEach((p, i) => i ? c.lineTo(p.X, p.Y) : c.moveTo(p.X, p.Y));
+      c.closePath();
+      c.fillStyle = `rgb(0,${(g * 255) | 0},0)`; c.fill();
+      if (f.interior) continue;
+      c.lineWidth = LW; c.strokeStyle = `rgb(${((0.62 + 0.38 * dn) * 255) | 0},0,0)`; c.stroke();
+      if (f.diag) {                                // 頭部幾何切面對角線
+        c.lineWidth = LW * 0.8; c.strokeStyle = 'rgb(100,0,0)';
+        c.beginPath(); c.moveTo(f.v[0].X, f.v[0].Y); c.lineTo(f.v[2].X, f.v[2].Y); c.stroke();
+      }
+      if (f.rib) {
+        c.lineWidth = LW * 0.8; c.strokeStyle = 'rgb(100,0,0)'; c.beginPath();
+        for (let i = 0; i < f.rib.length; i += 2) { c.moveTo(f.rib[i].X, f.rib[i].Y); c.lineTo(f.rib[i + 1].X, f.rib[i + 1].Y); }
+        c.stroke();
+      }
+    }
+
+    // 頸部皮膚摺皺線（近側）
+    c.lineWidth = LW * 0.8; c.strokeStyle = 'rgb(105,0,0)'; c.beginPath();
+    for (const x of [266, 250, 234, 218, 202]) {
+      for (let k = 0; k <= 6; k++) {
+        const a = Math.PI / 2 + (0.18 + k * 0.17) * near;
+        const p = proj(...ringPoint(x, near > 0 ? a : -a, false, 1.01));
+        k ? c.lineTo(p.X, p.Y) : c.moveTo(p.X, p.Y);
+      }
+    }
+    c.stroke();
+
+    // 利齒（近側，上排向下、下排向上）
+    c.fillStyle = '#fff'; c.beginPath();
+    for (let x = 352; x <= 500; x += 21) {
+      const w = prof(PW, x) * near, y0 = spineY(x), z0 = spineZ(x) + w;
+      const len = x > 470 ? 10 : 15;
+      const a = proj(x - 6, y0, z0), b = proj(x + 6, y0, z0), t = proj(x, y0 - len, z0 * 0.97 + spineZ(x) * 0.03);
+      c.moveTo(a.X, a.Y); c.lineTo(b.X, b.Y); c.lineTo(t.X, t.Y); c.closePath();
+    }
+    for (let x = 362; x <= 490; x += 21) {
+      const w = prof(PW, x) * near, y0 = spineY(x), z0 = spineZ(x) + w * 0.96;
+      const [ax1, ay1] = jawRot(x - 5, y0), [bx1, by1] = jawRot(x + 5, y0), [tx1, ty1] = jawRot(x, y0 + 12);
+      const a = proj(ax1, ay1, z0), b = proj(bx1, by1, z0), t = proj(tx1, ty1, z0);
+      c.moveTo(a.X, a.Y); c.lineTo(b.X, b.Y); c.lineTo(t.X, t.Y); c.closePath();
+    }
+    c.fill();
+
+    // 眼睛 + 眉骨稜線
+    const ex = 398, eh = prof(PH, ex), ew = prof(PW, ex);
+    const E = proj(ex, spineY(ex) + eh * 0.42, spineZ(ex) + near * ew * 0.86);
+    const er = 17 * fish.u * (PERSP / (PERSP - E.vz));
+    c.fillStyle = '#000'; c.beginPath(); c.ellipse(E.X, E.Y, er * 1.25, er * VST, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.ellipse(E.X, E.Y, er * 0.62, er * 0.62 * VST, 0, 0, Math.PI * 2); c.fill();
+    const b1 = proj(ex + 34, spineY(ex + 34) + prof(PH, ex + 34) * 0.7, spineZ(ex + 34) + near * prof(PW, ex + 34) * 0.7);
+    const b2 = proj(ex - 36, spineY(ex - 36) + prof(PH, ex - 36) * 0.72, spineZ(ex - 36) + near * prof(PW, ex - 36) * 0.72);
+    c.lineWidth = LW; c.strokeStyle = 'rgb(255,0,0)'; c.beginPath(); c.moveTo(b1.X, b1.Y); c.lineTo(b2.X, b2.Y); c.stroke();
+
+    // 供互動使用的螢幕座標
+    fish.eye.x = E.X; fish.eye.y = E.Y;
+    const P0 = proj(518, spineY(518), spineZ(518));
+    fish.head.x = P0.X; fish.head.y = P0.Y;
+    fish.pts = [P0, proj(300, spineY(300), spineZ(300)), proj(30, spineY(30), spineZ(30)), proj(-260, spineY(-260), spineZ(-260)), proj(-500, spineY(-500), spineZ(-500))];
+    if (SHOT === 'icon') {                         // 頭部特寫：把頭骨中心拉到畫面中央
+      const M = proj(372, spineY(372), spineZ(372));
+      fish.x += (W * 0.5 - M.X) * 0.6; fish.y += (H * 0.5 - M.Y) * 0.6;
+    }
+  }
+
+  function shotPose(dt) {
+    const cfg = {
+      demo: { u: W * 0.6 / 1100, x: W * 0.47, y: H * 0.4, psi: -0.5, phi: 0.06, jaw: 0.55, beh: 'ATTACK' },
+      hero: { u: W * 0.64 / 1100, x: W * 0.5, y: H * 0.41, psi: -0.55, phi: 0.05, jaw: 0.42, beh: 'HUNTING' },
+      icon: { u: W * 2.1 / 1100, psi: -0.6, phi: 0.18, jaw: 0.62, beh: 'ATTACK' }
+    }[SHOT];
+    fish.u = cfg.u;
+    if (cfg.x !== undefined) { fish.x = cfg.x; fish.y = cfg.y; }
+    Object.assign(fish, { psi: cfg.psi, phi: cfg.phi, jaw: cfg.jaw, right: true, behavior: cfg.beh, vx: 0, vy: 0, speed: 120 });
+    fish.phase += dt * 2.2;
+    if (SHOT === 'demo') {
+      mouse.active = true; mouse.x = fish.head.x + 70; mouse.y = fish.head.y + 12;
+      fish.dHead = Math.hypot(fish.head.x - mouse.x, fish.head.y - mouse.y);
+    }
+  }
+
+  // ═════════════════════ 4. 滄龍行為：追逐 / 咬合 / 受驚 ═════════════════════
+  const fishScale = () => Math.min(W * 0.66 / 1100, H * 0.42 / (320 * VST));
+  function say(txt2, dur = 0.9) { fish.event = txt2; fish.eventT = dur; }
+
+  function updateFish(dt, t) {
+    if (SHOT) return shotPose(dt);
+    fish.u = fishScale();
+    const base = Math.max(150, W * 0.2);
+    const boost = fish.startle > 0 ? 1 + 1.8 * fish.startle / 1.3 : 1;
+    const maxS = base * boost;
+    const headOff = 440 * fish.u;
+    let tx, ty, arrive = 0;
+    if (fish.startle > 0) {
+      tx = fish.x + fish.flee[0] * 600; ty = fish.y + fish.flee[1] * 600; fish.behavior = 'STARTLED';
+    } else if (mouse.active) {
+      tx = mouse.x; ty = mouse.y; arrive = headOff;
+      fish.behavior = fish.dHead < 260 * fish.u + 80 ? 'ATTACK' : 'HUNTING';
+    } else {
+      tx = W * 0.5 + Math.cos(t * 0.21) * W * 0.3; ty = H * 0.42 + Math.sin(t * 0.33) * H * 0.18; fish.behavior = 'CRUISING';
+    }
+    const dx = tx - fish.x, dy = ty - fish.y, d = Math.hypot(dx, dy) || 1;
+    const want = fish.startle > 0 ? maxS : maxS * Math.min(1, Math.max(0, (d - arrive * 0.75) / 240));
+    const k = Math.min(1, dt * (fish.startle > 0 ? 4 : 2.2));
+    fish.vx += (dx / d * want - fish.vx) * k;
+    fish.vy += (dy / d * want * 0.75 - fish.vy) * k;
+    // 軟性邊界
+    const mx = 560 * fish.u * 0.65, myT = 320 * fish.u * VST * 0.5 + 40, myB = H * 0.82;
+    if (fish.x < mx) fish.vx += (mx - fish.x) * 5 * dt;
+    if (fish.x > W - mx) fish.vx -= (fish.x - (W - mx)) * 5 * dt;
+    if (fish.y < myT) fish.vy += (myT - fish.y) * 5 * dt;
+    if (fish.y > myB) fish.vy -= (fish.y - myB) * 5 * dt;
+    fish.x += fish.vx * dt; fish.y += fish.vy * dt;
+
+    // 轉向：3D 偏航角平滑旋轉（轉身時頭部會朝向鏡頭）
+    if (fish.vx > 35) fish.right = true;
+    else if (fish.vx < -35) fish.right = false;
+    else if (mouse.active && fish.startle <= 0 && Math.abs(mouse.x - fish.x) > 80) fish.right = mouse.x > fish.x;
+    const psiT = fish.right ? -0.42 : -(Math.PI - 0.42);
+    fish.psi += (psiT - fish.psi) * Math.min(1, dt * 2.6);
+    const phiT = Math.max(-0.5, Math.min(0.5, -fish.vy / base * 0.7));
+    fish.phi += (phiT - fish.phi) * Math.min(1, dt * 3);
+    const speed = Math.hypot(fish.vx, fish.vy);
+    fish.phase += dt * (1.8 + speed / base * 3.2);
+
+    // 咬合
+    fish.dHead = mouse.active ? Math.hypot(fish.head.x - mouse.x, fish.head.y - mouse.y) : 9999;
+    const idle = 0.05 + 0.14 * Math.pow(0.5 + 0.5 * Math.sin(t * 0.8), 4);
+    let jawT = idle;
+    if (fish.snap > 0) jawT = 0;
+    else if (mouse.active && fish.startle <= 0 && fish.biteCd <= 0) {
+      if (fish.dHead < 70 * fish.u + 30) {
+        fish.snap = 0.16; fish.biteCd = 0.9; triggerGlitch(0.8, 0.25); say('BITE!', 0.7);
+      } else if (fish.dHead < 260 * fish.u + 80) jawT = 0.58;
+    }
+    fish.jaw += (jawT - fish.jaw) * Math.min(1, dt * (jawT < fish.jaw && fish.snap > 0 ? 32 : 7));
+    fish.snap -= dt; fish.biteCd -= dt; fish.startle -= dt; fish.eventT -= dt;
+    fish.speed = speed;
+  }
+
+  // 聲納：點擊發波，波前掃到滄龍 → 受驚逃逸
+  function addPing(x, y) {
+    pings.push({ x, y, r: 0, hit: false });
+    if (pings.length > 4) pings.shift();
+  }
+  function updatePings(dt) {
+    const maxR = Math.hypot(W, H);
+    for (let i = pings.length - 1; i >= 0; i--) {
+      const p = pings[i];
+      if (SHOT) continue;
+      p.r += CONFIG.pingSpeed * dt;
+      if (p.r > maxR) { pings.splice(i, 1); continue; }
+      if (!p.hit && fish.pts.length) {
+        for (const q of fish.pts) {
+          if (Math.abs(Math.hypot(q.X - p.x, q.Y - p.y) - p.r) < 28) {
+            p.hit = true;
+            let fx = fish.x - p.x, fy = fish.y - p.y; const fl = Math.hypot(fx, fy) || 1; fx /= fl; fy /= fl;
+            fish.flee = [fx, fy * 0.8]; fish.startle = 1.3;
+            const s = Math.max(150, W * 0.2) * 2.8;
+            fish.vx = fx * s; fish.vy = fy * s * 0.8;
+            fish.jaw = 0.6;
+            triggerGlitch(1.5, 0.55); say('SONAR CONTACT', 1.1);
+            break;
+          }
+        }
+      }
+    }
+    pingBuf.fill(0);
+    pings.forEach((p, i) => pingBuf.set([p.x, p.y, p.r, 1 - p.r / maxR], i * 4));
+  }
+
+  // ═════════════════════ 文字 / 圖片底圖 ═════════════════════
+  // 像素字 + 復古立體擠出（陰影層用 G 通道，字面用 R 通道）
+  function buildText() {
+    textCanvas.width = cols; textCanvas.height = rows;
+    tx2.clearRect(0, 0, cols, rows);
+    L.textRows = 0;
+    if (!source.text || source.type === 'image') return;
+    const s = source.text, span = s.length * 6 - 1;
+    let bc = Math.max(1, Math.floor(cols * 0.9 / span));
+    let br = Math.max(1, Math.round(bc * CW / CH));
+    while (bc > 1 && 7 * br > rows * 0.18) { bc--; br = Math.max(1, Math.round(bc * CW / CH)); }
+    const x0 = Math.round((cols - span * bc) / 2 - bc * 0.5);
+    const y0 = Math.round(Math.min(rows * 0.7, (L.wy || H * 0.8) / CH - 9 * br) - 3.5 * br);
+    L.textRows = 7 * br; L.textTop = y0 * CH;
+    const shift = (i, r) => (letterGlitch[i] && letterGlitch[i].row === r ? letterGlitch[i].dx * bc : 0);
+    const ex = Math.max(1, Math.round(bc * 0.5));
+    [[2, 70], [1, 120]].forEach(([dd, gv]) => {
+      tx2.fillStyle = `rgb(0,${gv},0)`; tx2.beginPath();
+      pixelPath(tx2, s, x0 + dd * ex, y0 + dd, bc, br, 0, shift); tx2.fill();
+    });
+    tx2.fillStyle = 'rgb(255,0,0)'; tx2.beginPath();
+    pixelPath(tx2, s, x0, y0, bc, br, 0, shift); tx2.fill();
+    tx2.fillStyle = 'rgb(0,90,0)';
+    for (let x = x0; x < x0 + span * bc; x += 3) if (Math.random() < 0.7) tx2.fillRect(x, y0 + 7 * br + 3, 2, 1);
+  }
+  function rollLetterGlitch() {
+    letterGlitch = Array.from({ length: (source.text || '').length }, () =>
+      Math.random() < 0.55 ? { row: (Math.random() * 7) | 0, dx: Math.random() < 0.5 ? -1 : 1 } : null);
+  }
+  function buildImage() {
+    imgCanvas.width = cols; imgCanvas.height = rows;
+    ix.fillStyle = '#000'; ix.fillRect(0, 0, cols, rows);
+    const im = source.img; if (!im) return;
+    ix.setTransform(1 / CW, 0, 0, 1 / CH, 0, 0);
+    const k = Math.min(W * 0.9 / im.width, H * 0.8 / im.height), iw = im.width * k, ih = im.height * k;
+    ix.drawImage(im, (W - iw) / 2, (H - ih) / 2, iw, ih);
+    ix.setTransform(1, 0, 0, 1, 0, 0);
+    const id = ix.getImageData(0, 0, cols, rows), d = id.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const l = Math.max(0, Math.min(1, ((0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255 - 0.5) * 1.4 + 0.5));
+      d[i] = Math.max(0, Math.min(1, (l - 0.62) / 0.3)) * 255 | 0;   // 亮部 → 結構線
+      d[i + 1] = l * 0.85 * 255 | 0;                                  // 其餘 → 陰影點陣
+      d[i + 2] = 0;
+    }
+    ix.putImageData(id, 0, 0);
+  }
+
+  // drawSource()：每幀重繪離屏底圖並上傳
+  function drawSource() {
+    sx.setTransform(1, 0, 0, 1, 0, 0);
+    sx.fillStyle = '#000'; sx.fillRect(0, 0, cols, rows);
+    if (source.type === 'image') sx.drawImage(imgCanvas, 0, 0);
+    else if (source.text) sx.drawImage(textCanvas, 0, 0);
+    sx.setTransform(1 / CW, 0, 0, 1 / CH, 0, 0);
+    drawFish(sx);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, srcCanvas);
+  }
+
+  // ═════════════════════ 響應式 ═════════════════════
+  function resize() {
+    const first = W < 2;
+    W = window.innerWidth; H = window.innerHeight;
+    if (W < 2 || H < 2 || !glOK || lost) return;
+    DPR = window.devicePixelRatio || 1;
+    const maxScale = Math.min(DPR, 2);
+    if (!scale || scale > maxScale) scale = maxScale;
+    CW = W < 640 ? 7 : W < 1400 ? 9 : 10;
+    CH = Math.round(CW * 1.45);
+    cols = Math.ceil(W / CW); rows = Math.ceil(H / CH);
+    C.width = Math.round(W * scale); C.height = Math.round(H * scale);
+    srcCanvas.width = cols; srcCanvas.height = rows;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, R.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, R.fieldTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    HDPR = Math.min(DPR, 2);
+    hud.width = hudStatic.width = Math.round(W * HDPR); hud.height = hudStatic.height = Math.round(H * HDPR);
+    layout();
+    buildAtlas(); buildText(); buildImage();
+    drawHUDStatic();
+    if (first) resetFish();
+    fish.x = Math.min(Math.max(fish.x, 0), W); fish.y = Math.min(Math.max(fish.y, 0), H);
+  }
+
+  // ═════════════════════ 故障爆發 ═════════════════════
+  function triggerGlitch(power = 1, dur = 0.25 + Math.random() * 0.35) {
+    G.life = G.max = dur; G.power = power;
+    G.slices = Array.from({ length: Math.min(8, 3 + (Math.random() * 6 * power) | 0) }, () => ({
+      y: Math.random() * H, h: 4 + Math.random() * 60 * power, dx: (Math.random() - 0.5) * 150 * power, jit: Math.random()
+    }));
+    G.blocks = Array.from({ length: Math.min(6, 2 + (Math.random() * 5 * power) | 0) }, () => ({
+      c: (Math.random() * cols) | 0, r: (Math.random() * rows) | 0, w: 4 + (Math.random() * 30) | 0, h: 1 + (Math.random() * 5) | 0
+    }));
+    rollBars(power);
+    const words = ['WARNING', 'SYSTEM ERROR', 'MOSASAURUS', 'SONAR LOSS', 'APEX PREDATOR', 'DEPTH ALERT', 'SIGNAL 400%',
+      'ERR 0x' + ((Math.random() * 65535) | 0).toString(16).toUpperCase().padStart(4, '0')];
+    G.labels = Array.from({ length: 2 + (Math.random() * 3) | 0 }, () => ({
+      text: words[(Math.random() * words.length) | 0], x: 0.08 + Math.random() * 0.6, y: 0.15 + Math.random() * 0.6,
+      px: 2 + ((Math.random() * 3 * power) | 0), col: Math.random() < 0.7 ? PALETTES[palKey].hot : WHITE
+    }));
+    if (Math.random() < 0.5) { rollLetterGlitch(); buildText(); }
+  }
+  function rollBars(power) {
+    G.bars = Array.from({ length: Math.min(4, 1 + (Math.random() * 3 * power) | 0) }, () => ({
+      y: Math.random() * H, h: 3 + Math.random() * 40, cyan: Math.random() < 0.5 ? 1 : 0, a: 0.06 + Math.random() * 0.16
+    }));
+  }
+
+  // ═════════════════════ 5. UI 疊層 ═════════════════════
+  const mono = (s, w = 'bold') => `${w} ${s}px "Consolas", "Menlo", "Courier New", monospace`;
+  const hexRows = Array.from({ length: 48 }, randHex);
+  function randHex() {
+    let s = ((Math.random() * 0xFFFF) | 0).toString(16).toUpperCase().padStart(4, '0') + ' ';
+    for (let i = 0; i < 4; i++) s += ((Math.random() * 256) | 0).toString(16).toUpperCase().padStart(2, '0') + ' ';
+    return s;
+  }
+  const WAVE_N = 160, wave = new Float32Array(WAVE_N); let waveHead = 0;
+  const S = { depth: 412.6, depthTxt: '', tc: '', fps: '', noise: '', cpu: '', res: '', vel: '', next: 0 };
+
+  function layout() {
+    const small = W < 640, m = small ? 14 : 26;
+    const barH = bar.offsetHeight + (small ? 10 : 18) + 8;
+    const ww = Math.min(W - m * 2 - 24, small ? W : 420), wh = small ? 38 : 58;
+    L = Object.assign(L, {
+      small, m, cx: W / 2, cy: H / 2, R: Math.min(W, H) * 0.3, barH,
+      ww, wh, wx: m + 12, wy: H - barH - wh - 22,
+      bh: small ? 60 : 120, bx: m + 14,
+      titlePx: W < 640 ? 2 : W < 1000 ? 3 : 4
+    });
+    L.by = L.cy - L.bh / 2;
+  }
+  function bracket(c, x, y, w, h, l, col) {
+    c.strokeStyle = col; c.lineWidth = 2; c.beginPath();
+    c.moveTo(x, y + l); c.lineTo(x, y); c.lineTo(x + l, y);
+    c.moveTo(x + w - l, y); c.lineTo(x + w, y); c.lineTo(x + w, y + l);
+    c.moveTo(x + w, y + h - l); c.lineTo(x + w, y + h); c.lineTo(x + w - l, y + h);
+    c.moveTo(x + l, y + h); c.lineTo(x, y + h); c.lineTo(x, y + h - l);
+    c.stroke();
+  }
+  function drawHUDStatic() {
+    const P = PALETTES[palKey], c = hsx, { m, cx, cy, R, small } = L;
+    c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, hudStatic.width, hudStatic.height);
+    c.setTransform(HDPR, 0, 0, HDPR, 0, 0); c.textBaseline = 'top';
+    const [ur, ug, ub] = hexRGB(P.ui);
+    const ui = a => `rgba(${ur},${ug},${ub},${a})`;
+    c.strokeStyle = ui(0.05); c.lineWidth = 1; c.beginPath();
+    const gs = small ? 40 : 64;
+    for (let x = cx % gs; x < W; x += gs) { c.moveTo(x, 0); c.lineTo(x, H); }
+    for (let y = cy % gs; y < H; y += gs) { c.moveTo(0, y); c.lineTo(W, y); }
+    c.stroke();
+    bracket(c, m, m, W - m * 2, H - m * 2, small ? 18 : 34, P.ui);
+    c.font = mono(small ? 10 : 12); c.fillStyle = P.ui;
+    c.fillText('SONAR // DEEP TRACKING', m + 12, m + 12);
+    c.font = mono(small ? 9 : 10, 'normal'); c.fillStyle = ui(0.7);
+    c.fillText('DEPTH', m + 12, m + (small ? 26 : 30));
+    c.strokeStyle = ui(0.3); c.setLineDash([2, 6]); c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+    c.strokeStyle = 'rgba(255,255,255,0.18)'; c.beginPath();
+    c.moveTo(m + 40, cy); c.lineTo(W - m - 40, cy); c.moveTo(cx, m + 60); c.lineTo(cx, L.wy - 10); c.stroke();
+    c.strokeStyle = ui(0.45);
+    for (let k = 0; k < 6; k++) c.strokeRect(L.bx + k * 9 + 0.5, L.by + 0.5, 5, L.bh);
+    c.font = mono(9, 'normal'); c.fillStyle = P.ui; c.fillText('SIG', L.bx, L.by + L.bh + 6);
+    if (!small) {
+      c.save(); c.translate(m + 12, L.by - 24); c.rotate(-Math.PI / 2);
+      c.font = mono(10, 'normal'); c.fillStyle = ui(0.6);
+      c.fillText('LATE CRETACEOUS // MAASTRICHTIAN // 66 MYA', 0, 0);
+      c.restore();
+    }
+    const { wx, wy, ww, wh } = L;
+    c.fillStyle = 'rgba(0,0,0,0.6)'; c.fillRect(wx, wy, ww, wh);
+    c.strokeStyle = 'rgba(0,255,0,0.16)'; c.beginPath();
+    for (let k = 1; k < 8; k++) { c.moveTo(wx + ww * k / 8, wy); c.lineTo(wx + ww * k / 8, wy + wh); }
+    c.moveTo(wx, wy + wh / 2); c.lineTo(wx + ww, wy + wh / 2); c.stroke();
+    c.strokeStyle = P.ui; c.strokeRect(wx, wy, ww, wh);
+    c.fillStyle = GREEN; c.font = mono(9, 'normal'); c.fillText('SONAR RETURN  CH-A', wx + 4, wy + 4);
+    if (!small) {
+      c.textAlign = 'right'; c.font = mono(11, 'normal'); c.fillStyle = ui(0.85);
+      c.fillText('SPECIMEN: MOSASAURUS HOFFMANNII', W - m - 12, L.wy + L.wh - 26);
+      c.fillText('CLASS: APEX MARINE PREDATOR', W - m - 12, L.wy + L.wh - 12);
+      c.textAlign = 'left';
+    }
+    // 操作提示
+    c.textAlign = 'center'; c.font = mono(small ? 9 : 10, 'normal'); c.fillStyle = 'rgba(0,255,0,0.65)';
+    c.fillText(small ? 'MOVE: LURE · TAP: SONAR · R: RESET' : 'MOVE: LURE   CLICK: SONAR PING   G: GLITCH   H: HUD   R: RESET', cx, H - L.barH - 14);
+    c.textAlign = 'left';
+  }
+  function updateHUDText(t, fpsAvg, cpuMs, glitching) {
+    S.depth += (Math.random() - 0.5) * (glitching ? 30 : 1.5) + (412.6 - S.depth) * 0.04;
+    S.depthTxt = S.depth.toFixed(1) + 'M';
+    S.tc = 'T+' + new Date(t * 1000).toISOString().substr(11, 11).replace('.', ':');
+    S.fps = 'FPS ' + fpsAvg.toFixed(0);
+    S.noise = 'NOISE ' + (Math.max(intensity, glitching ? G.power * 0.7 : 0) * 100).toFixed(0).padStart(3, '0') + '%';
+    S.cpu = 'CPU ' + cpuMs.toFixed(2) + 'ms';
+    S.res = 'GRID ' + cols + 'x' + rows + '  RES ' + scale.toFixed(2) + 'x';
+    S.vel = 'VEL ' + ((fish.speed || 0) / 14).toFixed(1).padStart(4, '0') + 'KN  HDG ' + (fish.right ? 'E' : 'W');
+    hexRows.shift(); hexRows.push(randHex());
+  }
+  function glitchPixelText(c, str, x, y, px, col, amt) {
+    const gap = px > 2 ? 1 : 0;
+    const shift = amt > 0 ? () => (Math.random() < 0.18 * amt ? (Math.random() - 0.5) * px * 6 * amt : 0) : null;
+    if (amt > 0) {
+      c.globalAlpha = 0.55;
+      c.fillStyle = GREEN; c.beginPath(); pixelPath(c, str, x - px * amt, y, px, px, gap, shift); c.fill();
+      c.fillStyle = '#FF0000'; c.beginPath(); pixelPath(c, str, x + px * amt, y, px, px, gap, shift); c.fill();
+      c.globalAlpha = 1;
+    }
+    c.fillStyle = col; c.beginPath(); pixelPath(c, str, x, y, px, px, gap, shift); c.fill();
+  }
+  function drawHUD(t, glitching, sweep) {
+    hctx.setTransform(1, 0, 0, 1, 0, 0);
+    hctx.clearRect(0, 0, hud.width, hud.height);
+    const c = hctx, P = PALETTES[palKey], { m, cx, cy, R, small } = L;
+    c.setTransform(HDPR, 0, 0, HDPR, 0, 0); c.textBaseline = 'top';
+    // 誘餌游標（HUD 關閉時仍顯示，方便操作）
+    if (mouse.active) {
+      c.strokeStyle = GREEN; c.lineWidth = 1.5; c.beginPath();
+      c.arc(mouse.x, mouse.y, 9, 0, Math.PI * 2);
+      c.moveTo(mouse.x - 16, mouse.y); c.lineTo(mouse.x - 5, mouse.y); c.moveTo(mouse.x + 5, mouse.y); c.lineTo(mouse.x + 16, mouse.y);
+      c.moveTo(mouse.x, mouse.y - 16); c.lineTo(mouse.x, mouse.y - 5); c.moveTo(mouse.x, mouse.y + 5); c.lineTo(mouse.x, mouse.y + 16);
+      c.stroke();
+    }
+    if (SHOT === 'icon') {                         // 封面 Icon：只留角框與像素字標
+      const im = Math.round(W * 0.05), ip = Math.max(3, Math.round(W / 170));
+      bracket(c, im, im, W - im * 2, H - im * 2, Math.round(W * 0.09), P.ui);
+      glitchPixelText(c, 'MOSASAURUS', Math.round(cx - pixelWidth('MOSASAURUS', ip) / 2), H - im - ip * 7 - Math.round(W * 0.035), ip, P.ui, 0.7);
+      return;
+    }
+    if (!uiOn) return;
+    c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(hudStatic, 0, 0); c.restore();
+    const amt = glitching ? 1 + G.power : (Math.random() < 0.03 ? 0.6 : 0);
+
+    const tp = L.titlePx, title = 'MOSASAURUS';
+    glitchPixelText(c, title, Math.round(cx - pixelWidth(title, tp) / 2), m + 10, tp, P.ui, amt);
+    if ((Math.floor(t * 1.6) & 1) === 0 || glitching) {
+      c.textAlign = 'center'; c.font = mono(small ? 9 : 11); c.fillStyle = P.hot;
+      c.fillText(small ? 'WARNING: SIGNAL 400%' : 'WARNING: BIOMASS SIGNAL 400% OVER THRESHOLD', cx, m + 10 + tp * 7 + 8);
+      c.textAlign = 'left';
+    }
+    const dp = small ? 2 : 3;
+    glitchPixelText(c, S.depthTxt, m + 12, m + (small ? 38 : 44), dp, glitching ? P.hot : WHITE, glitching ? 1 : 0);
+    c.font = mono(small ? 9 : 10, 'normal'); c.fillStyle = P.ui;
+    c.fillText(S.vel, m + 12, m + (small ? 38 : 44) + dp * 7 + 8);
+
+    const live = (Math.floor(t * 2) & 1) === 0;
+    c.textAlign = 'right'; c.font = mono(small ? 12 : 15); c.fillStyle = GREEN;
+    c.fillText((live ? '● ' : '○ ') + 'LIVE', W - m - 12, m + 12);
+    c.font = mono(small ? 10 : 12, 'normal');
+    const ln = small ? 13 : 16; let yy = m + (small ? 28 : 34);
+    c.fillStyle = WHITE; c.fillText(S.tc, W - m - 12, yy); yy += ln;
+    c.fillStyle = glitching ? P.hot : GREEN;
+    c.fillText(glitching ? 'STATUS: SYSTEM ERROR' : 'STATUS: ACTIVE', W - m - 12, yy); yy += ln;
+    c.fillStyle = fish.behavior === 'STARTLED' || fish.behavior === 'ATTACK' ? P.hot : P.ui;
+    c.fillText('BEHAVIOR: ' + fish.behavior, W - m - 12, yy); yy += ln;
+    if (!SHOT) { c.fillStyle = GREEN; c.fillText(S.fps + '  ' + S.noise, W - m - 12, yy); yy += ln; }
+    if (!small && !SHOT) { c.fillStyle = P.ui; c.fillText(S.cpu, W - m - 12, yy); yy += ln; c.fillText(S.res, W - m - 12, yy); yy += ln; }
+    c.textAlign = 'left';
+
+    if (!small) {
+      c.font = mono(11, 'normal');
+      const lim = source.type !== 'image' && L.textRows ? L.textTop - 12 : L.wy - 40;
+      const top = yy + 10, n = Math.max(0, Math.min(hexRows.length, Math.floor((lim - top) / 14)));
+      for (let i = 0; i < n; i++) {
+        const hot = i === n - 1 || (glitching && Math.random() < 0.15);
+        c.globalAlpha = hot ? 0.9 : 0.15 + 0.45 * i / n;
+        c.fillStyle = hot ? WHITE : P.ui;
+        c.fillText(hexRows[hexRows.length - n + i], W - m - 175, top + i * 14);
+      }
+      c.globalAlpha = 1;
+    }
+    for (let k = 0; k < 6; k++) {
+      let v = 0.55 + 0.4 * Math.sin(t * (1.1 + k * 0.37) + k * 1.7) * Math.sin(t * 0.7 + k);
+      if (glitching) v += (Math.random() - 0.5) * 0.4;
+      v = Math.max(0, Math.min(1, v));
+      c.fillStyle = v > 0.85 ? P.hot : P.ui;
+      c.fillRect(L.bx + k * 9, L.by + L.bh * (1 - v), 5, L.bh * v);
+    }
+    c.strokeStyle = P.hot; c.globalAlpha = 0.35; c.lineWidth = 1; c.beginPath();
+    c.moveTo(cx, cy); c.lineTo(cx + Math.cos(sweep) * R, cy + Math.sin(sweep) * R); c.stroke();
+    c.globalAlpha = 1;
+
+    // 聲納波
+    const maxR = Math.hypot(W, H);
+    for (const p of pings) {
+      const a = 1 - p.r / maxR;
+      c.strokeStyle = p.hit ? P.hot : P.ui; c.globalAlpha = 0.55 * a; c.lineWidth = 1.5;
+      c.beginPath(); c.arc(p.x, p.y, p.r, 0, Math.PI * 2); c.stroke();
+      c.globalAlpha = 0.25 * a; c.beginPath(); c.arc(p.x, p.y, Math.max(0, p.r - 18), 0, Math.PI * 2); c.stroke();
+      if (p.r < 220) { c.globalAlpha = 1 - p.r / 220; c.font = mono(10); c.fillStyle = P.ui; c.fillText('PING', p.x + 8, p.y + 6); }
+      c.globalAlpha = 1;
+    }
+
+    // 目標鎖定：追蹤滄龍眼睛
+    const tx = fish.eye.x, ty = fish.eye.y, ts = 22 + Math.sin(t * 6) * 3;
+    bracket(c, tx - ts, ty - ts, ts * 2, ts * 2, 7, P.hot);
+    c.font = mono(10, 'normal'); c.fillStyle = P.hot;
+    c.fillText('TGT MOSASAURUS', tx + ts + 6, ty - ts);
+    c.fillText(mouse.active ? 'DIST ' + String(Math.round(fish.dHead)).padStart(4, '0') : 'TRACKING ' + (live ? '■■■■□' : '■■■□□'), tx + ts + 6, ty - ts + 13);
+    if (fish.eventT > 0) {
+      const ep = small ? 2 : 3;
+      glitchPixelText(c, fish.event, Math.round(fish.head.x - pixelWidth(fish.event, ep) / 2), Math.round(fish.head.y - 70), ep, P.hot, 1);
+    }
+
+    const { wx, wy, ww, wh } = L;
+    c.strokeStyle = glitching ? P.hot : GREEN; c.lineWidth = 1.5; c.beginPath();
+    for (let i = 0; i < WAVE_N; i++) {
+      const v = Math.max(-1, Math.min(1, wave[(waveHead + i) % WAVE_N]));
+      const x = wx + i / (WAVE_N - 1) * ww, y = wy + wh / 2 - v * wh * 0.42;
+      i ? c.lineTo(x, y) : c.moveTo(x, y);
+    }
+    c.stroke();
+
+    if (glitching) {
+      const bw = Math.min(W * 0.6, 520), bh = small ? 50 : 70, bx = cx - bw / 2;
+      const by = m + 10 + L.titlePx * 7 + 28;
+      const sh = (Math.random() - 0.5) * 8 * G.power;
+      c.globalAlpha = Math.random() < 0.15 ? 0.3 : 1;
+      hazard(c, bx + sh, by, bw, 9, (t * 60) % 22, P.ui);
+      hazard(c, bx + sh, by + bh - 9, bw, 9, -(t * 60) % 22, P.ui);
+      c.fillStyle = 'rgba(0,0,0,0.82)'; c.fillRect(bx + sh, by + 9, bw, bh - 18);
+      const wp = small ? 3 : 4, wt = 'WARNING';
+      glitchPixelText(c, wt, Math.round(cx + sh - pixelWidth(wt, wp) / 2), Math.round(by + bh / 2 - wp * 3.5), wp, P.hot, 1);
+      c.globalAlpha = 1;
+      for (const lb of G.labels) {
+        if (Math.random() < 0.25) continue;
+        const x = W * lb.x + (Math.random() - 0.5) * 20, y = H * lb.y + (Math.random() - 0.5) * 6;
+        glitchPixelText(c, lb.text, Math.round(x), Math.round(y), small ? Math.min(lb.px, 2) : lb.px, lb.col, 1);
+      }
+    }
+  }
+  function hazard(c, x, y, w, h, off, col) {
+    c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip();
+    c.fillStyle = col; c.fillRect(x, y, w, h); c.fillStyle = '#000'; c.beginPath();
+    for (let i = -h * 2; i < w + h * 2; i += 22) {
+      c.moveTo(x + i + off, y); c.lineTo(x + i + 11 + off, y); c.lineTo(x + i + 11 - h + off, y + h); c.lineTo(x + i - h + off, y + h);
+    }
+    c.fill(); c.restore();
+  }
+
+  // ═════════════════════ 互動 ═════════════════════
+  window.addEventListener('pointermove', e => {
+    if (e.target !== C) return;
+    if (mouse.active) intensity = Math.min(1, intensity + Math.hypot(e.clientX - mouse.lx, e.clientY - mouse.ly) * 0.0009);
+    mouse.x = mouse.lx = e.clientX; mouse.y = mouse.ly = e.clientY; mouse.active = true;
+  }, { passive: true });
+  C.addEventListener('pointerleave', () => { mouse.active = false; });
+  C.addEventListener('pointerdown', e => {
+    mouse.x = mouse.lx = e.clientX; mouse.y = mouse.ly = e.clientY; mouse.active = true;
+    addPing(e.clientX, e.clientY);
+  });
+
+  function applyText() {
+    const v = txt.value.toUpperCase().replace(/[^A-Z0-9 \-.\/:!?%]/g, '').trim();
+    txt.value = v;
+    source = { type: 'creature', text: v, img: null };
+    rollLetterGlitch(); buildText();
+    triggerGlitch(1.1, 0.35);
+  }
+  function resetAll() {
+    txt.value = CONFIG.defaultText;
+    source = { type: 'creature', text: CONFIG.defaultText, img: null };
+    palSel.value = CONFIG.defaultPalette; setPalette(CONFIG.defaultPalette);
+    uiOn = true; intensity = 0; pings.length = 0;
+    resetFish(); rollLetterGlitch(); buildText(); buildImage();
+    triggerGlitch(1, 0.4); say('SYSTEM RESET', 1);
+  }
+  $('apply').addEventListener('click', applyText);
+  txt.addEventListener('keydown', e => { if (e.key === 'Enter') applyText(); e.stopPropagation(); });
+  $('burst').addEventListener('click', () => triggerGlitch(1.6, 0.55));
+  $('reset').addEventListener('click', resetAll);
+  palSel.addEventListener('change', () => setPalette(palSel.value));
+  $('uiToggle').addEventListener('click', () => { uiOn = !uiOn; });
+  window.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.key === 'h' || e.key === 'H') uiOn = !uiOn;
+    if (e.key === 'r' || e.key === 'R') resetAll();
+    if (e.key === 'g' || e.key === 'G' || e.key === ' ') { triggerGlitch(1.4, 0.45); e.preventDefault(); }
+  });
+  function setPalette(k) {
+    palKey = k; const P = PALETTES[k];
+    document.documentElement.style.setProperty('--ui', P.ui);
+    document.documentElement.style.setProperty('--hot', P.hot);
+    uploadPalette(); if (W > 1) drawHUDStatic();
+  }
+  function loadImage(file) {
+    if (!file || !/^image\//.test(file.type)) return;
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      source = { type: 'image', text: source.text, img }; buildImage(); buildText(); triggerGlitch(1.3, 0.5);
+    };
+    img.src = url;
+  }
+  $('file').addEventListener('change', e => { loadImage(e.target.files[0]); e.target.value = ''; });
+  let dragDepth = 0;
+  window.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; dropEl.classList.add('on'); });
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; dropEl.classList.remove('on'); } });
+  window.addEventListener('drop', e => {
+    e.preventDefault(); dragDepth = 0; dropEl.classList.remove('on');
+    loadImage(e.dataTransfer.files && e.dataTransfer.files[0]);
+  });
+  C.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; });
+  C.addEventListener('webglcontextrestored', () => { lost = false; initGL(); scale = 0; resize(); });
+
+  // ═════════════════════ 6. 渲染循環 ═════════════════════
+  let last = performance.now(), start = last, fpsAvg = 60, cpuMs = 0, hudJit = 0;
+  const perf = { frames: 0, time: 0, warm: 0 };
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (window.innerWidth !== W || window.innerHeight !== H) resize();
+    if (W < 2 || H < 2 || !glOK || lost) return;
+    const t0 = performance.now();
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    const t = (now - start) / 1000;
+    if (dt > 0) fpsAvg += (1 / dt - fpsAvg) * 0.05;
+    perf.warm += dt; perf.frames++; perf.time += dt;
+    if (perf.time >= 2) {
+      if (!SHOT && perf.warm > 3 && perf.frames / perf.time < 45 && scale > CONFIG.minRenderScale && !document.hidden) {
+        scale = Math.max(CONFIG.minRenderScale, scale - 0.25); resize();
+      }
+      perf.frames = 0; perf.time = 0;
+    }
+
+    updateFish(dt, t);
+    updatePings(dt);
+
+    if (SHOT) G.life = 0;
+    else if (G.life <= 0 && Math.random() < dt * CONFIG.autoGlitchPerSec) triggerGlitch(0.5 + Math.random() * 0.9);
+    const glitching = G.life > 0;
+    const k = glitching ? Math.sin((G.life / G.max) * Math.PI) : 0;
+    intensity *= Math.pow(0.94, dt * 60);
+
+    sliceBuf.fill(0); blockBuf.fill(0); barBuf.fill(0);
+    if (glitching) {
+      if (Math.random() < 0.35) G.slices.forEach(s => { s.y = Math.random() * H; });
+      if (Math.random() < 0.3) rollBars(G.power);
+      G.slices.forEach((s, i) => {
+        sliceBuf[i * 4] = s.y; sliceBuf[i * 4 + 1] = s.y + s.h;
+        sliceBuf[i * 4 + 2] = s.dx * (0.6 + Math.sin(t * 40 * s.jit) * 0.4) * k;
+      });
+      G.blocks.forEach((b, i) => blockBuf.set([b.c, b.r, b.w, b.h], i * 4));
+      if (Math.random() < 0.7) G.bars.forEach((b, i) => barBuf.set([b.y, b.y + b.h, b.cyan, b.a * k], i * 4));
+    } else if (Math.random() < 0.03 + intensity * 0.12) {
+      const y = Math.random() * H;
+      sliceBuf[0] = y; sliceBuf[1] = y + 2 + Math.random() * 10; sliceBuf[2] = (Math.random() - 0.5) * (30 + intensity * 60);
+    }
+    let split = intensity * 2;
+    if (glitching && Math.random() < 0.85) split = Math.max(split, (3 + 12 * G.power) * k + Math.random() * 2);
+    else if (Math.random() < 0.02) split = Math.max(split, 1.5);
+    const flash = glitching && Math.random() < 0.06 ? 0.08 : 0;
+    let tear = glitching ? (0.3 + 0.45 * G.power) * k : 0;
+    if (fish.startle > 0) tear = Math.max(tear, 0.45 * fish.startle / 1.3);
+    if (!glitching && Math.random() < 0.01) tear = 0.25;
+    if (SHOT) {                                     // 固定、乾淨的輕度故障造型
+      sliceBuf.fill(0); barBuf.fill(0);
+      const s = { demo: [0.5, 10, 22], hero: [0.47, 14, 30], icon: [0.62, 12, 28] }[SHOT];
+      sliceBuf.set([H * s[0], H * s[0] + s[1], s[2]], 0);
+      sliceBuf.set([H * 0.3, H * 0.3 + 4, -14], 4);
+      barBuf.set([H * 0.64, H * 0.64 + 5, 0, 0.12], 0);
+      barBuf.set([H * 0.27, H * 0.27 + 3, 1, 0.1], 4);
+      split = { demo: 2, hero: 1.8, icon: 2 }[SHOT]; tear = SHOT === 'icon' ? 0.06 : 0; intensity = 0;
+    }
+    const sweep = (t * 1.1) % (Math.PI * 2);
+
+    drawSource();
+
+    const f = R.field.u;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, R.fbo);
+    gl.viewport(0, 0, cols, rows);
+    gl.useProgram(R.field.p);
+    gl.uniform2f(f.uGrid, cols, rows); gl.uniform2f(f.uRes, W, H); gl.uniform2f(f.uCell, CW, CH);
+    gl.uniform1f(f.uTime, t); gl.uniform1f(f.uIntensity, Math.max(intensity, glitching ? G.power * 0.6 * k : 0));
+    gl.uniform1f(f.uTear, tear); gl.uniform1f(f.uSeed, Math.floor(t * 20) % 97);
+    gl.uniform4fv(f.uBlocks, blockBuf); gl.uniform4fv(f.uPings, pingBuf);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const a = R.ascii.u;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, C.width, C.height);
+    gl.useProgram(R.ascii.p);
+    gl.uniform2f(a.uGrid, cols, rows); gl.uniform2f(a.uCell, CW, CH); gl.uniform2f(a.uRes, W, H);
+    gl.uniform1f(a.uCanvasH, C.height); gl.uniform1f(a.uScale, C.width / W);
+    gl.uniform1f(a.uSplit, split); gl.uniform1f(a.uFlash, flash);
+    gl.uniform4fv(a.uSlices, sliceBuf); gl.uniform4fv(a.uBars, barBuf);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    wave[waveHead] = (pings.some(p => p.r < 60) ? (Math.random() - 0.5) * 1.8 : 0) + Math.sin(t * 7) * 0.25 * Math.sin(t * 0.9)
+      + (glitching ? (Math.random() - 0.5) * 1.6 : (Math.random() - 0.5) * 0.08);
+    waveHead = (waveHead + 1) % WAVE_N;
+    if (now >= S.next) { updateHUDText(t, fpsAvg, cpuMs, glitching); S.next = now + 1000 / CONFIG.hudTextHz; }
+    drawHUD(t, glitching, sweep);
+    const jit = glitching && Math.random() < 0.5 ? Math.round((Math.random() - 0.5) * 14 * G.power) : 0;
+    if (jit !== hudJit) { hud.style.transform = jit ? `translate3d(${jit}px,0,0)` : ''; hudJit = jit; }
+
+    if (G.life > 0) G.life -= dt;
+    cpuMs += (performance.now() - t0 - cpuMs) * 0.1;
+  }
+
+  if (glOK) { try { initGL(); } catch (err) { console.error(err); glOK = false; } }
+  if (!glOK) { $('nogl').style.display = 'flex'; bar.style.display = 'none'; return; }
+  setPalette(CONFIG.defaultPalette);
+  if (SHOT) {
+    if (SHOT !== 'demo') bar.style.display = 'none';
+    if (SHOT === 'icon') source.text = '';
+    letterGlitch = [null, { row: 3, dx: 1 }, null, null, { row: 5, dx: -1 }, null, { row: 2, dx: 1 }, null, null, { row: 4, dx: -1 }];
+  } else rollLetterGlitch();
+  resize();
+  if (SHOT === 'demo') pings.push({ x: W * 0.16, y: H * 0.7, r: W * 0.3, hit: true });
+  if (SHOT === 'hero') pings.push({ x: W * 0.5, y: H * 0.41, r: W * 0.36, hit: true });
+  if (!SHOT) triggerGlitch(1, 0.5);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
